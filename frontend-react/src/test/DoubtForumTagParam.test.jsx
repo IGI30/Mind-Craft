@@ -16,6 +16,7 @@ vi.mock('../context/NotificationContext', () => ({
 
 vi.mock('../hooks/useDoubtForum', () => ({
   useDoubts: vi.fn(),
+  useDoubt: vi.fn(() => ({ data: undefined })),
   useCreateDoubt: vi.fn(),
   useAddAnswer: vi.fn(),
   useResolveDoubt: vi.fn(),

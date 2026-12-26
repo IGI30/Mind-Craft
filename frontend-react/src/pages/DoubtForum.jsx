@@ -6,6 +6,7 @@ import { useNotifications } from '../context/NotificationContext';
 import {
   useAddAnswer,
   useCreateDoubt,
+  useDoubt,
   useDoubts,
   useResolveDoubt,
   useToggleDoubtUpvote,
@@ -886,6 +887,15 @@ const DoubtForum = () => {
     [posts, requestedDoubtId],
   );
 
+  // Show the open doubt as the list has it now. An answer can move it out of the list, for example
+  // under "Unsolved"; then it is fetched by id, and the last known version shows until that arrives.
+  const listedDoubt = answeringDoubt && posts.find((doubt) => doubt.id === answeringDoubt.id);
+  if (listedDoubt && listedDoubt !== answeringDoubt) setAnsweringDoubt(listedDoubt);
+  const { data: fetchedDoubt } = useDoubt(answeringDoubt?.id, {
+    enabled: Boolean(answeringDoubt) && !listedDoubt,
+  });
+  const openDoubt = listedDoubt || (answeringDoubt && fetchedDoubt) || answeringDoubt || requestedDoubt;
+
   const handleAddDoubt = async ({ title, content, tag, images = [] }) => {
     try {
       await createDoubt.mutateAsync({ title, content, tag, images });
@@ -1228,9 +1238,9 @@ const DoubtForum = () => {
           loading={submitting}
         />
       )}
-      {(answeringDoubt || requestedDoubt) && (
+      {openDoubt && (
         <AnswerDoubtModal
-          post={answeringDoubt || requestedDoubt}
+          post={openDoubt}
           onClose={() => {
             setAnsweringDoubt(null);
             if (requestedDoubtId) {
@@ -1242,7 +1252,7 @@ const DoubtForum = () => {
           onSubmit={handleAnswerDoubt}
           onAcceptAnswer={handleAcceptAnswer}
           loading={answering || accepting}
-          isOwner={(answeringDoubt || requestedDoubt)?.authorUid === currentUser?.uid}
+          isOwner={openDoubt.authorUid === currentUser?.uid}
           onImageOpen={(images, startIndex = 0) => setImageViewer({ images, startIndex })}
         />
       )}

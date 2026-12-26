@@ -2,6 +2,7 @@ export const queryKeys = {
   profile: (uid) => ['profile', uid],
   fullProfile: (uid) => ['profile', uid, 'full'],
   doubts: (filter) => ['doubts', filter],
+  doubt: (id) => ['doubts', 'one', id],
   trendingDoubts: ['doubts', 'trending'],
   matches: (uid, filters = {}) => ['matches', uid, filters],
   broadMatches: (uid) => ['matches', uid, 'broad'],
