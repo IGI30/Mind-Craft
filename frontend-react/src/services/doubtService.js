@@ -26,6 +26,12 @@ export const doubtService = {
     return response.data;
   },
 
+  // Fetch one doubt with its answers
+  getDoubt: async (doubtId) => {
+    const response = await api.get(`/doubt/${doubtId}`);
+    return response.data;
+  },
+
   // Create a new doubt
   createDoubt: async ({ title, content, tag, images = [] }) => {
     if (images.length > 0) {

@@ -16,6 +16,7 @@ vi.mock('../context/NotificationContext', () => ({
 
 vi.mock('../hooks/useDoubtForum', () => ({
   useDoubts: vi.fn(),
+  useDoubt: vi.fn(() => ({ data: undefined })),
   useCreateDoubt: vi.fn(),
   useAddAnswer: vi.fn(),
   useResolveDoubt: vi.fn(),
@@ -267,6 +268,66 @@ describe('DoubtForum Component', () => {
     // Modal should close and success toast appears
     await waitFor(() => {
       expect(screen.getByText(/your doubt was posted!/i)).toBeInTheDocument();
+    });
+  });
+
+  describe('open answers modal', () => {
+    const ownDoubt = { ...mockDoubts[0], authorUid: mockUser.uid, answers: [], answerCount: 0 };
+    const answer = { id: 'answer-1', authorUid: 'peer-1', authorName: 'Peer', content: 'Use Bellman-Ford.', createdAt: Date.now() };
+    const list = (data) =>
+      doubtHooks.useDoubts.mockReturnValue({ data: { data }, isLoading: false, isError: false, refetch: vi.fn() });
+    const page = () => (
+      <MemoryRouter>
+        <DoubtForum />
+      </MemoryRouter>
+    );
+
+    it('shows a new answer, its acceptance and the AI hint without reopening', () => {
+      list([ownDoubt]);
+      const { rerender } = render(page());
+      fireEvent.click(document.getElementById('view-answers-doubt-1'));
+      expect(screen.getByText('0 Answers')).toBeInTheDocument();
+
+      list([{ ...ownDoubt, answers: [answer], answerCount: 1 }]);
+      rerender(page());
+      expect(screen.getByText('Use Bellman-Ford.')).toBeInTheDocument();
+      expect(screen.queryByText('Accepted Solution')).not.toBeInTheDocument();
+
+      list([{ ...ownDoubt, answers: [{ ...answer, isAccepted: true }], aiHint: 'Think about relaxation order.', aiAssistStatus: 'ready' }]);
+      rerender(page());
+      expect(screen.getByText('Accepted Solution')).toBeInTheDocument();
+      expect(screen.getAllByText('Think about relaxation order.').length).toBeGreaterThan(0);
+    });
+
+    it('stays open and current when the doubt leaves the list, and keeps the draft', () => {
+      list(mockDoubts);
+      const { rerender } = render(page());
+      fireEvent.click(document.getElementById('answer-doubt-1'));
+      const input = screen.getByPlaceholderText('Write your answer...');
+      fireEvent.change(input, { target: { value: 'My draft' } });
+
+      list([mockDoubts[1]]);
+      rerender(page());
+      expect(screen.getByPlaceholderText('Write your answer...')).toHaveValue('My draft');
+      expect(doubtHooks.useDoubt).toHaveBeenLastCalledWith('doubt-1', { enabled: true });
+
+      doubtHooks.useDoubt.mockReturnValue({ data: { ...mockDoubts[0], answers: [{ ...answer, isAccepted: true }] } });
+      rerender(page());
+      expect(screen.getByText('Accepted Solution')).toBeInTheDocument();
+      expect(screen.getByPlaceholderText('Write your answer...')).toHaveValue('My draft');
+      doubtHooks.useDoubt.mockReturnValue({ data: undefined });
+    });
+
+    it('keeps the last known answers when the doubt leaves the list and cannot be fetched', () => {
+      list([ownDoubt]);
+      const { rerender } = render(page());
+      fireEvent.click(document.getElementById('view-answers-doubt-1'));
+      list([{ ...ownDoubt, answers: [answer], answerCount: 1 }]);
+      rerender(page());
+
+      list([mockDoubts[1]]);
+      rerender(page());
+      expect(screen.getByText('Use Bellman-Ford.')).toBeInTheDocument();
     });
   });
 

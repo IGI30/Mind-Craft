@@ -68,6 +68,7 @@ describe('Phase 5 Frontend Security Hardening & Regression Suite', () => {
       useNotifications: () => ({ markForumVisited: vi.fn() }),
     }));
     vi.doMock('../hooks/useDoubtForum', () => ({
+      useDoubt: () => ({ data: undefined }),
       useDoubts: () => ({
         data: {
           data: [

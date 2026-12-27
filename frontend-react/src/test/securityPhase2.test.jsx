@@ -39,6 +39,7 @@ describe('Phase 2 Frontend URL Safety & XSS Hardening', () => {
       useNotifications: () => ({ markForumVisited: vi.fn() }),
     }));
     vi.doMock('../hooks/useDoubtForum', () => ({
+      useDoubt: () => ({ data: undefined }),
       useDoubts: () => ({
         data: {
           data: [
