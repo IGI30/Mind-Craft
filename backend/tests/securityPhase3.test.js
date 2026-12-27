@@ -95,7 +95,7 @@ const mockTx = {
     }),
   },
   tutoringSession: {
-    findFirst: jest.fn(async () => null),
+    findMany: jest.fn(async () => []),
     findUnique: jest.fn(async ({ where }) => {
       const s = state.sessions.get(where.id);
       if (!s) return null;
@@ -185,7 +185,7 @@ const mockPrisma = {
     }),
   },
   tutoringSession: {
-    findFirst: jest.fn(async () => null),
+    findMany: jest.fn(async () => []),
     findUnique: jest.fn(async ({ where }) => {
       const s = state.sessions.get(where.id);
       if (!s) return null;

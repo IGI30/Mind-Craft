@@ -16,6 +16,8 @@ const { broadcastToGlobal } = require('../services/chatService');
 const { emitSessionCardToThread } = require('../services/sessionCardService');
 
 const DEFAULT_SESSION_DURATION_MS = 60 * 60 * 1000;
+// The longest duration that booking and rescheduling accept.
+const MAX_SESSION_DURATION_MS = 240 * 60 * 1000;
 const VALID_SESSION_STATUSES = new Set(['PENDING', 'UPCOMING', 'COMPLETED', 'CANCELLED', 'REJECTED']);
 
 function normalizeSession(s, currentUserId) {
@@ -67,7 +69,7 @@ function normalizeSession(s, currentUserId) {
   };
 }
 
-async function findOverlappingSession({ teacherId, learnerId, start, end, excludeSessionId = null }) {
+async function findOverlappingSession({ teacherId, learnerId, start, end, excludeSessionId = null, tx = prisma }) {
   const participantClauses = [];
   if (teacherId) {
     participantClauses.push({ teacherId }, { learnerId: teacherId });
@@ -76,8 +78,9 @@ async function findOverlappingSession({ teacherId, learnerId, start, end, exclud
     participantClauses.push({ teacherId: learnerId }, { learnerId });
   }
 
-  const lookbackStart = new Date(start.getTime() - DEFAULT_SESSION_DURATION_MS);
-  const candidate = await prisma.tutoringSession.findFirst({
+  // A session that started this long ago can still be running at `start`.
+  const lookbackStart = new Date(start.getTime() - MAX_SESSION_DURATION_MS);
+  const candidates = await tx.tutoringSession.findMany({
     where: {
       ...(excludeSessionId ? { id: { not: excludeSessionId } } : {}),
       status: { in: ['UPCOMING', 'PENDING'] },
@@ -87,20 +90,14 @@ async function findOverlappingSession({ teacherId, learnerId, start, end, exclud
         lt: end,
       },
     },
+    orderBy: { scheduledFor: 'asc' },
   });
 
-  if (!candidate) return null;
-
-  if (candidate.scheduledFor) {
+  return candidates.find((candidate) => {
     const existingStart = new Date(candidate.scheduledFor).getTime();
-    const existingDurationMs = (Number(candidate.duration) || 60) * 60 * 1000;
-    const existingEnd = existingStart + existingDurationMs;
-    if (!(existingStart < end.getTime() && existingEnd > start.getTime())) {
-      return null;
-    }
-  }
-
-  return candidate;
+    const existingDurationMs = Number(candidate.duration) * 60 * 1000 || DEFAULT_SESSION_DURATION_MS;
+    return existingStart < end.getTime() && existingStart + existingDurationMs > start.getTime();
+  }) || null;
 }
 
 router.get('/auth/google', requireAuth, (_req, res) => {
