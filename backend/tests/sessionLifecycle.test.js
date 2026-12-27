@@ -113,29 +113,13 @@ const mockPrisma = {
         learner: mockState.users[found.learnerId] || found.learner,
       };
     }),
-    findFirst: jest.fn(async ({ where = {} }) => {
-      return mockState.sessions.find((s) => {
-        if (where.id?.not && s.id === where.id.not) return false;
-        if (where.status?.in && !where.status.in.includes(s.status)) return false;
-        if (Array.isArray(where.OR)) {
-          const participantMatch = where.OR.some((clause) => (
-            (clause.teacherId && s.teacherId === clause.teacherId)
-            || (clause.learnerId && s.learnerId === clause.learnerId)
-          ));
-          if (!participantMatch) return false;
-        }
-        if (where.scheduledFor && s.scheduledFor) {
-          const ts = new Date(s.scheduledFor).getTime();
-          if (where.scheduledFor.gt && !(ts > new Date(where.scheduledFor.gt).getTime())) return false;
-          if (where.scheduledFor.lt && !(ts < new Date(where.scheduledFor.lt).getTime())) return false;
-        }
-        return true;
-      }) || null;
-    }),
     findMany: jest.fn(async ({ where = {} }) => {
       return mockState.sessions.filter((s) => {
-        if (where.status && s.status !== where.status) return false;
+        if (where.id?.not && s.id === where.id.not) return false;
+        if (where.status?.in ? !where.status.in.includes(s.status) : where.status && s.status !== where.status) return false;
         if (where.completionKey?.not === null && !s.completionKey) return false;
+        if (where.scheduledFor?.gt && !(new Date(s.scheduledFor) > where.scheduledFor.gt)) return false;
+        if (where.scheduledFor?.lt && !(new Date(s.scheduledFor) < where.scheduledFor.lt)) return false;
         if (Array.isArray(where.OR)) {
           return where.OR.some((c) => (c.teacherId && s.teacherId === c.teacherId) || (c.learnerId && s.learnerId === c.learnerId));
         }
@@ -416,6 +400,76 @@ describe('Session Lifecycle, Overlap, Reschedule, Calendar & Mutual Rating', () 
     expect(okRes.status).toBe(200);
     expect(okRes.body.success).toBe(true);
     expect(okRes.body.data.scheduledAt).toBe(newTime);
+  });
+
+  describe('overlap with longer sessions', () => {
+    const MINUTE = 60 * 1000;
+    const base = Date.now() + 24 * 60 * MINUTE;
+    const addSession = (id, startsAfter, duration, learnerId = 'learner-1') => mockState.sessions.push({
+      id, teacherId: 'tutor-1', learnerId, title: 'Algorithms', mode: 'ONLINE', status: 'UPCOMING',
+      scheduledFor: new Date(base + startsAfter * MINUTE), duration, createdAt: new Date(),
+    });
+    const book = (startsAfter) => {
+      verifyToken.mockResolvedValue({ sub: 'clerk-learner-2' });
+      return request(app)
+        .post('/api/session/book')
+        .set('Authorization', 'Bearer tok')
+        .send({
+          matchId: 'match-1', teacherUid: 'clerk-tutor-1', learnerUid: 'clerk-learner-2',
+          skill: 'Graphs', scheduledAt: base + startsAfter * MINUTE, mode: 'Online',
+        });
+    };
+
+    it('rejects a booking 90 minutes into a 120-minute session, and accepts one right after it', async () => {
+      addSession('two-hours', 0, 120);
+      expect((await book(90)).status).toBe(409);
+      expect((await book(120)).status).toBe(201);
+    });
+
+    it('rejects a booking at the end of a session of the maximum length', async () => {
+      addSession('four-hours', 0, 240);
+      expect((await book(239)).status).toBe(409);
+      expect((await book(240)).status).toBe(201);
+    });
+
+    it('finds the overlap when an earlier session in the window has already ended', async () => {
+      addSession('ended', 0, 30);
+      addSession('running', 60, 120);
+      expect((await book(150)).status).toBe(409);
+    });
+
+    it('applies the same rules when a session is rescheduled', async () => {
+      addSession('ended', 0, 30);
+      addSession('running', 60, 120);
+      addSession('moving', 600, 60, 'learner-2');
+      verifyToken.mockResolvedValue({ sub: 'clerk-learner-2' });
+      const moveTo = (startsAfter) => request(app)
+        .patch('/api/session/moving/reschedule')
+        .set('Authorization', 'Bearer tok')
+        .send({ scheduledAt: base + startsAfter * MINUTE });
+      expect((await moveTo(150)).status).toBe(409);
+      expect((await moveTo(180)).status).toBe(200);
+    });
+
+    it('reads the sessions through the transaction client', async () => {
+      const outside = mockPrisma.tutoringSession.findMany;
+      const findMany = jest.fn(outside.getMockImplementation());
+      const tx = { ...mockPrisma, tutoringSession: { ...mockPrisma.tutoringSession, findMany } };
+      outside.mockClear();
+      addSession('moving', 600, 60, 'learner-2');
+
+      mockPrisma.$transaction.mockImplementationOnce((run) => run(tx));
+      expect((await book(0)).status).toBe(201);
+      mockPrisma.$transaction.mockImplementationOnce((run) => run(tx));
+      const moved = await request(app)
+        .patch('/api/session/moving/reschedule')
+        .set('Authorization', 'Bearer tok')
+        .send({ scheduledAt: base + 300 * MINUTE });
+      expect(moved.status).toBe(200);
+
+      expect(findMany).toHaveBeenCalledTimes(2);
+      expect(outside).not.toHaveBeenCalled();
+    });
   });
 
   it('does not penalize unrated sessions when calculating rating average', async () => {

@@ -374,13 +374,14 @@ describe('Session API Routes Endpoints', () => {
       name: 'Teacher User',
       deletedAt: null,
     });
-    prisma.tutoringSession.findFirst.mockResolvedValueOnce({
+    const futureTime = Date.now() + 1000000;
+    prisma.tutoringSession.findMany.mockResolvedValueOnce([{
       id: 'existing-session-overlap',
       teacherId: 'other-teacher-id',
       status: 'UPCOMING',
-    });
+      scheduledFor: new Date(futureTime),
+    }]);
 
-    const futureTime = Date.now() + 1000000;
     const res = await request(app)
       .post('/api/session/book')
       .set('Authorization', 'Bearer valid-token')
@@ -651,7 +652,7 @@ describe('Session API Routes Endpoints', () => {
     const futureStart = Date.now() + 7200000;
 
     prisma.user.findFirst.mockResolvedValueOnce(teacher); // resolveUser(teacherUid)
-    prisma.tutoringSession.findFirst.mockResolvedValueOnce(null);
+    prisma.tutoringSession.findMany.mockResolvedValueOnce([]);
     prisma.tutoringSession.create.mockResolvedValueOnce({
       id: 'sess-90m',
       teacherId: teacher.id,
@@ -689,14 +690,14 @@ describe('Session API Routes Endpoints', () => {
 
     // Second booking 65 minutes after the 90-minute session starts must be rejected with 409
     prisma.user.findFirst.mockResolvedValueOnce(teacher);
-    prisma.tutoringSession.findFirst.mockResolvedValueOnce({
+    prisma.tutoringSession.findMany.mockResolvedValueOnce([{
       id: 'sess-90m',
       teacherId: teacher.id,
       learnerId: learner.id,
       scheduledFor: new Date(futureStart),
       duration: 90,
       status: 'PENDING',
-    });
+    }]);
 
     const overlapRes = await request(app)
       .post('/api/session/book')
