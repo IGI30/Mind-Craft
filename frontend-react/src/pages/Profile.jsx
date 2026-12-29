@@ -106,6 +106,7 @@ const EditProfileModal = ({ user, skillGraph, onClose, onSave, uploadingPhoto, o
   const [teachInput, setTeachInput] = useState('');
   const [learnInput, setLearnInput] = useState('');
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const fileInputRef = useRef(null);
 
   useEffect(() => {
@@ -115,6 +116,7 @@ const EditProfileModal = ({ user, skillGraph, onClose, onSave, uploadingPhoto, o
 
   const handleSave = async () => {
     setSaving(true);
+    setSaveError('');
     let finalTeaches = [...teaches];
     let finalLearns = [...learns];
     if (teachInput.trim() && !finalTeaches.includes(teachInput.trim())) {
@@ -132,6 +134,12 @@ const EditProfileModal = ({ user, skillGraph, onClose, onSave, uploadingPhoto, o
       onClose();
     } catch (err) {
       console.error('Save failed:', err);
+      setSaveError(
+        err?.response?.data?.error ||
+        err?.response?.data?.message ||
+        err?.message ||
+        'Failed to save profile changes. Please try again.'
+      );
     } finally {
       setSaving(false);
     }
@@ -323,6 +331,14 @@ const EditProfileModal = ({ user, skillGraph, onClose, onSave, uploadingPhoto, o
 
         {/* Sticky Footer */}
         <div className="shrink-0 p-6 pt-4 pb-7 sm:pb-6 border-t border-gray-100 dark:border-gray-800 bg-white dark:bg-[#1C1C2E]">
+          {saveError && (
+            <p
+              role="alert"
+              className="mb-3 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 rounded-xl px-3 py-2"
+            >
+              {saveError}
+            </p>
+          )}
           <button onClick={handleSave} disabled={saving} className="w-full py-3.5 rounded-2xl bg-[#DCFD8B] text-[#151f00] font-bold text-base flex items-center justify-center gap-2 shadow-[0_4px_0_#b3d266] active:translate-y-[2px] active:shadow-[0_2px_0_#b3d266] transition-all disabled:opacity-60">
             {saving ? <><Loader2 size={18} className="animate-spin" /> Saving...</> : <><Save size={18} /> Save Changes</>}
           </button>
@@ -426,18 +442,20 @@ const Profile = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingPhoto(true);
+    const previousOverrides = localProfileOverrides;
     try {
       const compressed = await compressImage(file);
       setLocalProfileOverrides(prev => ({
         ...(prev || profileData),
         user: { ...(prev?.user || profileData?.user), photoUrl: compressed },
       }));
-      window.dispatchEvent(new CustomEvent('profile-updated', { detail: { photoUrl: compressed } }));
       await userService.updateProfile(uid, { photoUrl: compressed });
       queryClient.invalidateQueries({ queryKey: queryKeys.fullProfile(uid) });
       queryClient.invalidateQueries({ queryKey: queryKeys.profile(uid) });
+      window.dispatchEvent(new CustomEvent('profile-updated', { detail: { photoUrl: compressed } }));
     } catch (err) {
       console.error('Photo upload error:', err);
+      setLocalProfileOverrides(previousOverrides);
     } finally {
       setUploadingPhoto(false);
     }
@@ -456,12 +474,14 @@ const Profile = () => {
       }));
     } catch (err) {
       console.error('Remove photo error:', err);
+    } finally {
       setUploadingPhoto(false);
     }
   };
 
   // Edit profile save handler
   const handleEditSave = async (updates) => {
+    const previousOverrides = localProfileOverrides;
     setLocalProfileOverrides(prev => ({
       ...(prev || profileData),
       user: { ...(prev?.user || profileData?.user), ...updates },
@@ -471,10 +491,15 @@ const Profile = () => {
         learns: updates.learns || prev?.skillGraph?.learns || profileData?.skillGraph?.learns || [],
       },
     }));
-    await userService.updateProfile(uid, updates);
-    queryClient.invalidateQueries({ queryKey: queryKeys.fullProfile(uid) });
-    queryClient.invalidateQueries({ queryKey: queryKeys.profile(uid) });
-    window.dispatchEvent(new CustomEvent('profile-updated', { detail: updates }));
+    try {
+      await userService.updateProfile(uid, updates);
+      queryClient.invalidateQueries({ queryKey: queryKeys.fullProfile(uid) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.profile(uid) });
+      window.dispatchEvent(new CustomEvent('profile-updated', { detail: updates }));
+    } catch (err) {
+      setLocalProfileOverrides(previousOverrides);
+      throw err;
+    }
   };
 
   const handleFollow = async () => {
