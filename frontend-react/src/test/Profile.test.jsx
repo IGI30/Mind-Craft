@@ -298,4 +298,124 @@ describe('Profile photo removal and edit save error handling', () => {
       window.removeEventListener('profile-updated', eventSpy);
     }
   });
+
+  it('preserves concurrent saved profile edits when an in-flight photo upload fails', async () => {
+    const uploadDeferred = createDeferred();
+    const saveDeferred = createDeferred();
+    userService.updateProfile.mockImplementation((_uid, payload) => {
+      if ('photoUrl' in payload) return uploadDeferred.promise;
+      return saveDeferred.promise;
+    });
+
+    const originalFileReader = globalThis.FileReader;
+    const originalImage = globalThis.Image;
+    const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+    });
+    const toDataUrlSpy = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/webp;base64,NEWPHOTO');
+
+    class MockFileReader {
+      readAsDataURL() {
+        this.onload?.({ target: { result: 'data:image/png;base64,RAW' } });
+      }
+    }
+
+    class MockImage {
+      width = 100;
+      height = 100;
+      set src(_value) {
+        this.onload?.();
+      }
+    }
+
+    globalThis.FileReader = MockFileReader;
+    globalThis.Image = MockImage;
+
+    try {
+      const { container } = renderProfile();
+      fireEvent.click(screen.getAllByTitle('Edit Profile')[0]);
+
+      const fileInput = container.querySelector('input[type="file"]');
+      const file = new File(['avatar'], 'avatar.png', { type: 'image/png' });
+      fireEvent.change(fileInput, { target: { files: [file] } });
+
+      await waitFor(() => {
+        expect(userService.updateProfile).toHaveBeenCalledWith('user-1', {
+          photoUrl: 'data:image/webp;base64,NEWPHOTO',
+        });
+      });
+
+      const nameInput = screen.getByDisplayValue('Original Name');
+      fireEvent.change(nameInput, { target: { value: 'Concurrent Saved Name' } });
+      fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+      await waitFor(() => {
+        expect(userService.updateProfile).toHaveBeenCalledWith(
+          'user-1',
+          expect.objectContaining({ name: 'Concurrent Saved Name' }),
+        );
+      });
+
+      saveDeferred.resolve({ success: true });
+      await waitFor(() => {
+        expect(screen.queryByRole('heading', { name: 'Edit Profile' })).not.toBeInTheDocument();
+      });
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Concurrent Saved Name');
+
+      uploadDeferred.reject(new Error('Upload failed'));
+
+      await waitFor(() => {
+        expect(screen.getByAltText('Concurrent Saved Name')).toHaveAttribute(
+          'src',
+          'https://example.com/original-avatar.png',
+        );
+      });
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Concurrent Saved Name');
+    } finally {
+      globalThis.FileReader = originalFileReader;
+      globalThis.Image = originalImage;
+      getContextSpy.mockRestore();
+      toDataUrlSpy.mockRestore();
+    }
+  });
+
+  it('preserves concurrent photo removal when an in-flight profile edit save fails', async () => {
+    const saveDeferred = createDeferred();
+    userService.updateProfile.mockImplementation((_uid, payload) => {
+      if ('photoUrl' in payload) return Promise.resolve({ success: true });
+      return saveDeferred.promise;
+    });
+
+    renderProfile();
+    fireEvent.click(screen.getAllByTitle('Edit Profile')[0]);
+
+    const nameInput = screen.getByDisplayValue('Original Name');
+    fireEvent.change(nameInput, { target: { value: 'Failed Concurrent Name' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Failed Concurrent Name');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Remove Profile Picture/i }));
+
+    await waitFor(() => {
+      expect(userService.updateProfile).toHaveBeenCalledWith('user-1', { photoUrl: '' });
+    });
+    await waitFor(() => {
+      expect(screen.getAllByAltText('Failed Concurrent Name')[0].getAttribute('src')).not.toBe(
+        'https://example.com/original-avatar.png',
+      );
+    });
+
+    saveDeferred.reject({ response: { data: { error: 'Save failed' } } });
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Save failed');
+    });
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Original Name');
+    expect(screen.getAllByAltText('Original Name')[0].getAttribute('src')).not.toBe(
+      'https://example.com/original-avatar.png',
+    );
+  });
 });
