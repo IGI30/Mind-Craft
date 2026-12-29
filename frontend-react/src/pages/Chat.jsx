@@ -53,6 +53,7 @@ const BookingModal = ({ isOpen, onClose, onBook, matchId, currentUser, partnerId
   const [scheduledAt, setScheduledAt] = useState(getDefaultSessionStart);
   const [duration, setDuration] = useState(60);
   const [mode, setMode] = useState('Online');
+  const [location, setLocation] = useState('');
   const [notes, setNotes] = useState('');
   const [booking, setBooking] = useState(false);
 
@@ -75,7 +76,7 @@ const BookingModal = ({ isOpen, onClose, onBook, matchId, currentUser, partnerId
         duration,
         mode,
         meetLink: '',
-        location: '',
+        location: mode === 'In-Person' ? location.trim() : '',
         notes
       });
       onClose();
@@ -136,13 +137,33 @@ const BookingModal = ({ isOpen, onClose, onBook, matchId, currentUser, partnerId
             <label className="block font-label-md text-label-md text-gray-700 dark:text-on-surface-variant mb-1.5">Mode</label>
             <select
               value={mode}
-              onChange={(e) => setMode(e.target.value)}
+              onChange={(e) => {
+                const nextMode = e.target.value;
+                setMode(nextMode);
+                if (nextMode !== 'In-Person') {
+                  setLocation('');
+                }
+              }}
               className="w-full bg-gray-50 dark:bg-surface-raised border border-gray-200 dark:border-outline-variant rounded-xl py-3 px-4 text-sm text-gray-900 dark:text-on-surface focus:outline-none focus:border-success-lime appearance-none"
             >
               <option value="Online">Online (Meet)</option>
               <option value="In-Person">In-Person</option>
             </select>
           </div>
+
+          {mode === 'In-Person' && (
+            <div>
+              <label htmlFor="booking-location" className="block font-label-md text-label-md text-gray-700 dark:text-on-surface-variant mb-1.5">Location</label>
+              <input
+                id="booking-location"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                maxLength={200}
+                placeholder="e.g. Main Library Room 204"
+                className="w-full bg-gray-50 dark:bg-surface-raised border border-gray-200 dark:border-outline-variant rounded-xl py-3 px-4 text-sm text-gray-900 dark:text-on-surface focus:outline-none focus:border-success-lime"
+              />
+            </div>
+          )}
 
           <div>
             <label className="block font-label-md text-label-md text-gray-700 dark:text-on-surface-variant mb-1.5">Additional Notes (Optional)</label>

@@ -229,4 +229,83 @@ describe('Chat session banners', () => {
     await screen.findAllByText('Upcoming Session');
     expect(screen.queryByRole('link', { name: /Join/ })).not.toBeInTheDocument();
   });
+
+  it('shows a location input for In-Person bookings and forwards duration, location, and notes', async () => {
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    setSessions([]);
+    sessionService.book.mockResolvedValue({ success: true });
+
+    renderChat();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Request session/i }));
+
+    expect(screen.queryByLabelText(/Location/i)).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/Data Structures, Calculus/i), {
+      target: { value: 'Dynamic Programming' },
+    });
+
+    const selects = screen.getAllByRole('combobox');
+    fireEvent.change(selects[0], { target: { value: '90' } });
+    fireEvent.change(selects[1], { target: { value: 'In-Person' } });
+
+    const locationInput = screen.getByLabelText(/Location/i);
+    fireEvent.change(locationInput, { target: { value: '  Library Room 4  ' } });
+    fireEvent.change(screen.getByPlaceholderText(/Any specific topics to cover/i), {
+      target: { value: 'Focus on memoization' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Book Session/i }));
+
+    await screen.findByRole('button', { name: /Request session/i });
+    expect(sessionService.book).toHaveBeenCalledWith(
+      expect.objectContaining({
+        matchId: 'thread-1',
+        teacherUid: 'user_2',
+        learnerUid: 'user_1',
+        skill: 'Dynamic Programming',
+        duration: 90,
+        mode: 'In-Person',
+        location: 'Library Room 4',
+        notes: 'Focus on memoization',
+      }),
+    );
+
+    alertSpy.mockRestore();
+  });
+
+  it('clears location when switching booking mode back to Online', async () => {
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    setSessions([]);
+    sessionService.book.mockResolvedValue({ success: true });
+
+    renderChat();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Request session/i }));
+    fireEvent.change(screen.getByPlaceholderText(/Data Structures, Calculus/i), {
+      target: { value: 'Graphs' },
+    });
+
+    const selects = screen.getAllByRole('combobox');
+    fireEvent.change(selects[1], { target: { value: 'In-Person' } });
+    fireEvent.change(screen.getByLabelText(/Location/i), {
+      target: { value: 'Room 101' },
+    });
+
+    fireEvent.change(selects[1], { target: { value: 'Online' } });
+    expect(screen.queryByLabelText(/Location/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Book Session/i }));
+
+    await screen.findByRole('button', { name: /Request session/i });
+    expect(sessionService.book).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skill: 'Graphs',
+        mode: 'Online',
+        location: '',
+      }),
+    );
+
+    alertSpy.mockRestore();
+  });
 });

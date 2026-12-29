@@ -350,6 +350,8 @@ model TutoringSession {
   threadId      String?       @db.Uuid
   title         String?
   mode          SessionMode   @default(ONLINE)
+  location      String?
+  notes         String?
   status        SessionStatus @default(PENDING)
   scheduledFor  DateTime?
   duration      Int           @default(60)
