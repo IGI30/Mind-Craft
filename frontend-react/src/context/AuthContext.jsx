@@ -1,7 +1,8 @@
-import { createContext, useContext, useEffect, useMemo, useCallback, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useCallback, useRef, useState } from 'react';
 import { useAuth as useClerkAuth, useClerk, useUser } from '@clerk/react';
 import api, { setClerkTokenProvider } from '../config/api';
 import { queryClient, seedUserProfileCache } from '../config/queryClient';
+import { queryKeys } from '../hooks/queryKeys';
 import { clearCache } from '../utils/cache';
 import { getIstDateKey, msUntilNextIstMidnight } from '../utils/istDate';
 
@@ -22,13 +23,16 @@ export const AuthProvider = ({ children }) => {
   const [isCheckingProfile, setIsCheckingProfile] = useState(false);
   const [isRegistered, setIsRegistered] = useState(false);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
+  const [profileError, setProfileError] = useState(null);
   const [istDayKey, setIstDayKey] = useState(() => getIstDateKey());
+  const profileRequestIdRef = useRef(0);
 
   const acceptRegisteredProfile = useCallback((profile) => {
     if (!profile) return false;
     setUserProfile(profile);
     setIsRegistered(true);
     setNeedsOnboarding(false);
+    setProfileError(null);
     seedUserProfileCache(profile);
     return true;
   }, []);
@@ -40,25 +44,36 @@ export const AuthProvider = ({ children }) => {
   }, [getToken, isAuthLoaded]);
 
   const refreshProfile = useCallback(async () => {
+    const requestId = ++profileRequestIdRef.current;
+
     if (!isSignedIn) {
       setUserProfile(null);
       setIsRegistered(false);
       setNeedsOnboarding(false);
+      setProfileError(null);
       setIsCheckingProfile(false);
       return { success: false, registered: false, needsOnboarding: false, user: null };
     }
 
     setIsCheckingProfile(true);
+    setProfileError(null);
     try {
       const res = await api.get('/auth/me');
+      if (requestId !== profileRequestIdRef.current) {
+        return { success: false, registered: false, needsOnboarding: false, user: null };
+      }
+
       const data = res.data;
       if (data?.registered && data?.user) {
         acceptRegisteredProfile(data.user);
         return { success: true, registered: true, needsOnboarding: false, user: data.user };
-      } else {
+      }
+
+      if (data?.registered === false) {
         setUserProfile(null);
         setIsRegistered(false);
         setNeedsOnboarding(true);
+        setProfileError(null);
         return {
           success: true,
           registered: false,
@@ -67,20 +82,61 @@ export const AuthProvider = ({ children }) => {
           message: data?.message || 'Profile not completed',
         };
       }
-    } catch (err) {
-      console.error('Failed to verify profile status:', err);
+
+      const message = data?.message || 'Unable to verify profile status. Please try again.';
       setUserProfile(null);
       setIsRegistered(false);
-      setNeedsOnboarding(true);
+      setNeedsOnboarding(false);
+      setProfileError(message);
       return {
         success: false,
         registered: false,
-        needsOnboarding: true,
+        needsOnboarding: false,
         user: null,
-        error: err?.message || 'Profile status check failed',
+        error: message,
+      };
+    } catch (err) {
+      if (requestId !== profileRequestIdRef.current) {
+        return { success: false, registered: false, needsOnboarding: false, user: null };
+      }
+
+      console.error('Failed to verify profile status:', err);
+      const status = err?.response?.status;
+      const message =
+        err?.response?.data?.error ||
+        err?.response?.data?.message ||
+        err?.message ||
+        'Profile status check failed';
+
+      if (status === 404) {
+        setUserProfile(null);
+        setIsRegistered(false);
+        setNeedsOnboarding(true);
+        setProfileError(null);
+        return {
+          success: false,
+          registered: false,
+          needsOnboarding: true,
+          user: null,
+          error: message,
+        };
+      }
+
+      setUserProfile(null);
+      setIsRegistered(false);
+      setNeedsOnboarding(false);
+      setProfileError(message);
+      return {
+        success: false,
+        registered: false,
+        needsOnboarding: false,
+        user: null,
+        error: message,
       };
     } finally {
-      setIsCheckingProfile(false);
+      if (requestId === profileRequestIdRef.current) {
+        setIsCheckingProfile(false);
+      }
     }
   }, [acceptRegisteredProfile, isSignedIn]);
 
@@ -95,11 +151,13 @@ export const AuthProvider = ({ children }) => {
         }
       });
     } else {
+      profileRequestIdRef.current += 1;
       queueMicrotask(() => {
         if (!isCancelled) {
           setUserProfile(null);
           setIsRegistered(false);
           setNeedsOnboarding(false);
+          setProfileError(null);
           setIsCheckingProfile(false);
         }
       });
@@ -176,13 +234,17 @@ export const AuthProvider = ({ children }) => {
       .then((res) => {
         if (!isMounted) return;
         localStorage.setItem(storageKey, 'true');
-        queryClient.invalidateQueries({ queryKey: ['streak'] });
-        queryClient.invalidateQueries({ queryKey: ['profile'] });
-        queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-        queryClient.invalidateQueries({ queryKey: ['badges'] });
-        queryClient.invalidateQueries({ queryKey: ['tokens'] });
+        const checkInData = res.data?.data;
+        const isNewCheckIn = checkInData?.alreadyCheckedIn === false;
 
-        const updatedStreak = res.data?.data?.currentStreak;
+        queryClient.invalidateQueries({ queryKey: queryKeys.streak(uid) });
+        if (isNewCheckIn) {
+          queryClient.invalidateQueries({ queryKey: queryKeys.badges(uid) });
+          queryClient.invalidateQueries({ queryKey: queryKeys.tokens(uid) });
+          queryClient.invalidateQueries({ queryKey: queryKeys.profile(uid) });
+        }
+
+        const updatedStreak = checkInData?.currentStreak;
         if (typeof updatedStreak === 'number') {
           setUserProfile((prev) => (prev ? { ...prev, currentStreak: updatedStreak } : prev));
         }
@@ -234,23 +296,30 @@ export const AuthProvider = ({ children }) => {
   }, [clerk]);
 
   const logout = useCallback(async () => {
+    profileRequestIdRef.current += 1;
     setUserProfile(null);
     setIsRegistered(false);
     setNeedsOnboarding(false);
+    setProfileError(null);
     setIsCheckingProfile(false);
     clearCache();
     await signOut();
     queryClient.clear();
   }, [signOut]);
 
+  const isProfileCheckPending =
+    isLoaded && Boolean(isSignedIn) && !isRegistered && !needsOnboarding && !profileError;
+  const effectiveIsCheckingProfile = isCheckingProfile || isProfileCheckPending;
+
   const value = useMemo(() => ({
     currentUser,
     userProfile,
     isLoaded,
     isSignedIn: Boolean(isSignedIn),
-    isCheckingProfile,
+    isCheckingProfile: effectiveIsCheckingProfile,
     isRegistered,
     needsOnboarding,
+    profileError,
     refreshProfile,
     acceptRegisteredProfile,
     clerk,
@@ -264,9 +333,10 @@ export const AuthProvider = ({ children }) => {
     userProfile,
     isLoaded,
     isSignedIn,
-    isCheckingProfile,
+    effectiveIsCheckingProfile,
     isRegistered,
     needsOnboarding,
+    profileError,
     refreshProfile,
     acceptRegisteredProfile,
     clerk,

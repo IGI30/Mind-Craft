@@ -7,19 +7,26 @@ import { clerkAppearance } from '../config/clerkAppearance';
 import { PageSpinner } from '../App';
 
 const Login = () => {
-  const { isLoaded, isSignedIn, isCheckingProfile, isRegistered, needsOnboarding } = useAuth();
+  const {
+    isLoaded,
+    isSignedIn,
+    isCheckingProfile,
+    isRegistered,
+    needsOnboarding,
+    profileError,
+  } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
     if (!isLoaded || (isSignedIn && isCheckingProfile)) return;
-    if (isSignedIn) {
+    if (isSignedIn && !profileError) {
       if (isRegistered && !needsOnboarding) {
         navigate('/', { replace: true });
       } else if (needsOnboarding || !isRegistered) {
         navigate('/signup?reason=no_profile', { replace: true });
       }
     }
-  }, [isLoaded, isSignedIn, isCheckingProfile, isRegistered, needsOnboarding, navigate]);
+  }, [isLoaded, isSignedIn, isCheckingProfile, isRegistered, needsOnboarding, profileError, navigate]);
 
   if (!isLoaded || (isSignedIn && isCheckingProfile)) {
     return <PageSpinner />;

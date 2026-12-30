@@ -43,9 +43,52 @@ const RouteProgressBar = () => (
   </div>
 );
 
+export const ProfileErrorScreen = ({ error, onRetry, onSignOut }) => (
+  <div className="min-h-[60vh] flex flex-col items-center justify-center p-4">
+    <div
+      role="alert"
+      className="bg-white dark:bg-surface-container rounded-2xl p-8 max-w-md w-full shadow-lg border border-gray-200 dark:border-surface-raised text-center"
+    >
+      <h1 className="font-headline-md text-gray-900 dark:text-white mb-2">
+        Unable to verify your profile
+      </h1>
+      <p className="text-gray-500 dark:text-gray-400 mb-6 text-sm">
+        {error || 'A temporary error occurred while checking your account. Please try again.'}
+      </p>
+      <div className="flex flex-wrap items-center justify-center gap-3">
+        <button
+          type="button"
+          onClick={onRetry}
+          className="bg-success-lime text-green-900 font-label-md py-2 px-6 rounded-full hover:brightness-105 active:scale-95 transition-all"
+        >
+          Retry
+        </button>
+        {onSignOut && (
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="border border-gray-300 dark:border-surface-raised text-gray-700 dark:text-gray-200 font-label-md py-2 px-6 rounded-full hover:bg-gray-100 dark:hover:bg-surface-raised active:scale-95 transition-all"
+          >
+            Sign Out
+          </button>
+        )}
+      </div>
+    </div>
+  </div>
+);
+
 // Route guard for authenticated + registered users (State 3)
 const ProtectedRoute = ({ children }) => {
-  const { isLoaded, isSignedIn, isCheckingProfile, isRegistered, needsOnboarding } = useAuth();
+  const {
+    isLoaded,
+    isSignedIn,
+    isCheckingProfile,
+    isRegistered,
+    needsOnboarding,
+    profileError,
+    refreshProfile,
+    logout,
+  } = useAuth();
 
   if (!isLoaded || (isSignedIn && isCheckingProfile)) {
     return <PageSpinner />;
@@ -53,6 +96,10 @@ const ProtectedRoute = ({ children }) => {
 
   if (!isSignedIn) {
     return <Navigate to="/login" replace />;
+  }
+
+  if (profileError) {
+    return <ProfileErrorScreen error={profileError} onRetry={refreshProfile} onSignOut={logout} />;
   }
 
   if (needsOnboarding || !isRegistered) {
@@ -64,16 +111,29 @@ const ProtectedRoute = ({ children }) => {
 
 // Route guard for /login:
 // - Not signed in -> render Login
+// - Signed in + profile check failed -> render retryable error state
 // - Signed in + needs onboarding -> redirect to /signup?reason=no_profile
 // - Signed in + registered -> redirect to /
 const PublicLoginRoute = ({ children }) => {
-  const { isLoaded, isSignedIn, isCheckingProfile, isRegistered, needsOnboarding } = useAuth();
+  const {
+    isLoaded,
+    isSignedIn,
+    isCheckingProfile,
+    isRegistered,
+    needsOnboarding,
+    profileError,
+    refreshProfile,
+    logout,
+  } = useAuth();
 
   if (!isLoaded || (isSignedIn && isCheckingProfile)) {
     return <PageSpinner />;
   }
 
   if (isSignedIn) {
+    if (profileError) {
+      return <ProfileErrorScreen error={profileError} onRetry={refreshProfile} onSignOut={logout} />;
+    }
     if (isRegistered && !needsOnboarding) {
       return <Navigate to="/" replace />;
     }
@@ -85,13 +145,27 @@ const PublicLoginRoute = ({ children }) => {
 
 // Route guard for /signup:
 // - Not signed in -> render SignUp (Step 1 Clerk SignUp)
+// - Signed in + profile check failed -> render retryable error state
 // - Signed in + needs onboarding -> render SignUp (Step 2 Onboarding Form)
 // - Signed in + registered -> redirect to /
 const PublicSignUpRoute = ({ children }) => {
-  const { isLoaded, isSignedIn, isCheckingProfile, isRegistered, needsOnboarding } = useAuth();
+  const {
+    isLoaded,
+    isSignedIn,
+    isCheckingProfile,
+    isRegistered,
+    needsOnboarding,
+    profileError,
+    refreshProfile,
+    logout,
+  } = useAuth();
 
   if (!isLoaded || (isSignedIn && isCheckingProfile)) {
     return <PageSpinner />;
+  }
+
+  if (isSignedIn && profileError) {
+    return <ProfileErrorScreen error={profileError} onRetry={refreshProfile} onSignOut={logout} />;
   }
 
   if (isSignedIn && isRegistered && !needsOnboarding) {
@@ -102,7 +176,10 @@ const PublicSignUpRoute = ({ children }) => {
 };
 
 const ProfileRedirect = () => {
-  const { currentUser, isRegistered, needsOnboarding } = useAuth();
+  const { currentUser, isRegistered, needsOnboarding, profileError, refreshProfile, logout } = useAuth();
+  if (profileError) {
+    return <ProfileErrorScreen error={profileError} onRetry={refreshProfile} onSignOut={logout} />;
+  }
   if (needsOnboarding || !isRegistered) {
     return <Navigate to="/signup?reason=no_profile" replace />;
   }
