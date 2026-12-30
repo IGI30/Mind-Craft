@@ -296,15 +296,25 @@ export const AuthProvider = ({ children }) => {
   }, [clerk]);
 
   const logout = useCallback(async () => {
-    profileRequestIdRef.current += 1;
-    setUserProfile(null);
-    setIsRegistered(false);
-    setNeedsOnboarding(false);
-    setProfileError(null);
-    setIsCheckingProfile(false);
-    clearCache();
-    await signOut();
-    queryClient.clear();
+    const logoutRequestId = ++profileRequestIdRef.current;
+    try {
+      await signOut();
+      clearCache();
+      queryClient.clear();
+      if (logoutRequestId === profileRequestIdRef.current) {
+        setUserProfile(null);
+        setIsRegistered(false);
+        setNeedsOnboarding(false);
+        setProfileError(null);
+        setIsCheckingProfile(false);
+      }
+    } catch (err) {
+      console.error('Failed to sign out:', err);
+      if (logoutRequestId === profileRequestIdRef.current) {
+        setIsCheckingProfile(false);
+        setProfileError((prev) => prev || err?.message || 'Failed to sign out. Please try again.');
+      }
+    }
   }, [signOut]);
 
   const isProfileCheckPending =

@@ -1,6 +1,7 @@
+import { useSyncExternalStore } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SignedIn } from '@clerk/react';
 import { Outlet, useLocation } from 'react-router-dom';
 import App, { INTRO_SEEN_KEY } from '../App';
@@ -8,36 +9,60 @@ import { AuthProvider, useAuth } from '../context/AuthContext';
 import api from '../config/api';
 import { queryClient } from '../config/queryClient';
 
-const mockClerkState = vi.hoisted(() => ({
-  isLoaded: true,
-  isSignedIn: true,
-  getToken: vi.fn(async () => 'mock-token'),
-  signOut: vi.fn(async () => {}),
-  user: {
-    id: 'clerk_user_1',
-    fullName: 'Alice Example',
-    primaryEmailAddress: { emailAddress: 'alice@example.com' },
-    imageUrl: '',
-  },
-  openSignIn: vi.fn(),
-  openSignUp: vi.fn(),
-  redirectToSignIn: vi.fn(),
-  redirectToSignUp: vi.fn(),
-}));
+const mockClerkState = vi.hoisted(() => {
+  const listeners = new Set();
+  const state = {
+    isLoaded: true,
+    isSignedIn: true,
+    getToken: vi.fn(async () => 'mock-token'),
+    signOut: vi.fn(async () => {}),
+    user: {
+      id: 'clerk_user_1',
+      fullName: 'Alice Example',
+      primaryEmailAddress: { emailAddress: 'alice@example.com' },
+      imageUrl: '',
+    },
+    openSignIn: vi.fn(),
+    openSignUp: vi.fn(),
+    redirectToSignIn: vi.fn(),
+    redirectToSignUp: vi.fn(),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    setSignedIn(value) {
+      state.isSignedIn = value;
+      listeners.forEach((listener) => listener());
+    },
+  };
+  return state;
+});
 
 vi.mock('@clerk/react', () => ({
   SignedIn: ({ children }) => <>{children}</>,
   AuthenticateWithRedirectCallback: () => <div>SSO Callback</div>,
-  useAuth: () => ({
-    isLoaded: mockClerkState.isLoaded,
-    isSignedIn: mockClerkState.isSignedIn,
-    getToken: mockClerkState.getToken,
-    signOut: mockClerkState.signOut,
-  }),
-  useUser: () => ({
-    isLoaded: mockClerkState.isLoaded,
-    user: mockClerkState.isSignedIn ? mockClerkState.user : null,
-  }),
+  useAuth: () => {
+    const isSignedIn = useSyncExternalStore(
+      mockClerkState.subscribe,
+      () => mockClerkState.isSignedIn,
+    );
+    return {
+      isLoaded: mockClerkState.isLoaded,
+      isSignedIn,
+      getToken: mockClerkState.getToken,
+      signOut: mockClerkState.signOut,
+    };
+  },
+  useUser: () => {
+    const isSignedIn = useSyncExternalStore(
+      mockClerkState.subscribe,
+      () => mockClerkState.isSignedIn,
+    );
+    return {
+      isLoaded: mockClerkState.isLoaded,
+      user: isSignedIn ? mockClerkState.user : null,
+    };
+  },
   useClerk: () => ({
     openSignIn: mockClerkState.openSignIn,
     openSignUp: mockClerkState.openSignUp,
@@ -124,6 +149,10 @@ const renderAppAt = (path) => {
 };
 
 describe('Clerk signed-in state', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     queryClient.clear();
@@ -255,8 +284,27 @@ describe('Clerk signed-in state', () => {
       message: 'Request failed with status code 500',
     });
     mockClerkState.signOut.mockImplementationOnce(async () => {
-      mockClerkState.isSignedIn = false;
+      mockClerkState.setSignedIn(false);
     });
+
+    renderAppAt('/');
+
+    await screen.findByRole('alert');
+    await user.click(screen.getByRole('button', { name: /sign out/i }));
+
+    expect(await screen.findByText('Login page')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/login');
+    expect(mockClerkState.signOut).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('auth-probe')).toHaveAttribute('data-error', '');
+  });
+
+  it('keeps the user on a recoverable error screen instead of a spinner when signOut rejects', async () => {
+    const user = userEvent.setup();
+    api.get.mockRejectedValueOnce({
+      response: { status: 500, data: { error: 'Temporary failure' } },
+      message: 'Request failed with status code 500',
+    });
+    mockClerkState.signOut.mockRejectedValueOnce(new Error('Sign out failed'));
 
     renderAppAt('/');
 
@@ -266,7 +314,18 @@ describe('Clerk signed-in state', () => {
     await waitFor(() => {
       expect(mockClerkState.signOut).toHaveBeenCalledTimes(1);
     });
-    expect(screen.getByTestId('auth-probe')).toHaveAttribute('data-error', '');
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /sign out/i })).toBeInTheDocument();
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+    expect(screen.getByTestId('auth-probe')).toHaveAttribute('data-checking', 'false');
+    expect(screen.getByTestId('auth-probe')).toHaveAttribute('data-error', 'Temporary failure');
+
+    api.get.mockResolvedValueOnce({
+      data: { success: true, registered: true, needsOnboarding: false, user: registeredUser },
+    });
+    await user.click(screen.getByRole('button', { name: /retry/i }));
+    expect(await screen.findByText('Home page')).toBeInTheDocument();
   });
 
   it('only invalidates streak when auto check-in reports alreadyCheckedIn: true', async () => {
