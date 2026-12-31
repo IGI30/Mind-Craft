@@ -18,6 +18,8 @@ const { emitSessionCardToThread } = require('../services/sessionCardService');
 const DEFAULT_SESSION_DURATION_MS = 60 * 60 * 1000;
 // The longest duration that booking and rescheduling accept.
 const MAX_SESSION_DURATION_MS = 240 * 60 * 1000;
+const MAX_SESSION_LOCATION_LENGTH = 200;
+const MAX_SESSION_NOTES_LENGTH = 1000;
 const VALID_SESSION_STATUSES = new Set(['PENDING', 'UPCOMING', 'COMPLETED', 'CANCELLED', 'REJECTED']);
 
 function normalizeSession(s, currentUserId) {
@@ -54,8 +56,8 @@ function normalizeSession(s, currentUserId) {
     endTime: scheduledTime + duration * 60000,
     mode: s.mode === 'IN_PERSON' ? 'In-Person' : 'Online',
     meetLink: isParticipant && isAcceptedSession ? getSessionMeetLink(s) : '',
-    location: '',
-    notes: '',
+    location: s.location || '',
+    notes: s.notes || '',
     status: s.status,
     rating: sessionRating,
     ratingComment,
@@ -113,6 +115,18 @@ router.post('/book', requireAuth, [
   body('teacherUid').trim().notEmpty(),
   body('skill').trim().notEmpty(),
   body('mode').isIn(['Online', 'In-Person']),
+  body('location')
+    .optional({ values: 'null' })
+    .isString()
+    .trim()
+    .isLength({ max: MAX_SESSION_LOCATION_LENGTH })
+    .withMessage(`Location cannot exceed ${MAX_SESSION_LOCATION_LENGTH} characters`),
+  body('notes')
+    .optional({ values: 'null' })
+    .isString()
+    .trim()
+    .isLength({ max: MAX_SESSION_NOTES_LENGTH })
+    .withMessage(`Notes cannot exceed ${MAX_SESSION_NOTES_LENGTH} characters`),
 ], async (req, res, next) => {
   try {
     const errors = formatValidationErrors(req);
@@ -189,6 +203,10 @@ router.post('/book', requireAuth, [
 
     const durationMins = Math.max(15, Math.min(240, Math.round((end.getTime() - start.getTime()) / 60000)));
     const { matchId, skill, mode } = req.body;
+    const rawNotes = typeof req.body.notes === 'string' ? req.body.notes.trim() : '';
+    const notes = rawNotes || null;
+    const rawLocation = typeof req.body.location === 'string' ? req.body.location.trim() : '';
+    const location = mode === 'In-Person' ? (rawLocation || null) : null;
 
     if (typeof prisma.chatThread?.findUnique === 'function') {
       const existingThread = await prisma.chatThread.findUnique({
@@ -241,6 +259,8 @@ router.post('/book', requireAuth, [
             learnerId: learner.id,
             title: skill,
             mode: mode === 'In-Person' ? 'IN_PERSON' : 'ONLINE',
+            location,
+            notes,
             scheduledFor: start,
             duration: durationMins,
             threadId: matchId,

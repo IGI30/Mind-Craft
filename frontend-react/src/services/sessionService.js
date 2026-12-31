@@ -13,7 +13,7 @@ export const sessionService = {
       learnerUid,
       skill,
       scheduledAt,
-      ...(duration ? { duration } : {}),
+      ...(duration !== undefined && duration !== null ? { duration } : {}),
       mode: mode || 'Online',
       meetLink: meetLink || '',
       location: location || '',

@@ -943,4 +943,197 @@ describe('Session Lifecycle, Overlap, Reschedule, Calendar & Mutual Rating', () 
       expect(mockEmitToThread).not.toHaveBeenCalled();
     });
   });
+
+  describe('duration, notes, and location persistence', () => {
+    it('persists and returns duration, trimmed notes, and location for In-Person sessions and preserves them across reschedule', async () => {
+      const start = Date.now() + 24 * 60 * 60 * 1000;
+      verifyToken.mockResolvedValue({ sub: 'clerk-learner-1' });
+
+      const bookRes = await request(app)
+        .post('/api/session/book')
+        .set('Authorization', 'Bearer tok')
+        .send({
+          matchId: 'match-notes-1',
+          teacherUid: 'clerk-tutor-1',
+          learnerUid: 'clerk-learner-1',
+          skill: 'Trees & Graphs',
+          scheduledAt: start,
+          duration: 90,
+          mode: 'In-Person',
+          location: '  Main Library 2F  ',
+          notes: '  Bring recursion notes  ',
+        });
+
+      expect(bookRes.status).toBe(201);
+      expect(bookRes.body.data).toMatchObject({
+        duration: 90,
+        endTime: start + 90 * 60 * 1000,
+        mode: 'In-Person',
+        location: 'Main Library 2F',
+        notes: 'Bring recursion notes',
+      });
+      expect(mockPrisma.tutoringSession.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            duration: 90,
+            location: 'Main Library 2F',
+            notes: 'Bring recursion notes',
+          }),
+        }),
+      );
+
+      const sessionId = bookRes.body.data.sessionId;
+      const listRes = await request(app)
+        .get('/api/session/clerk-learner-1')
+        .set('Authorization', 'Bearer tok');
+
+      expect(listRes.status).toBe(200);
+      expect(listRes.body.data).toHaveLength(1);
+      expect(listRes.body.data[0]).toMatchObject({
+        sessionId,
+        duration: 90,
+        endTime: start + 90 * 60 * 1000,
+        mode: 'In-Person',
+        location: 'Main Library 2F',
+        notes: 'Bring recursion notes',
+      });
+
+      const newStart = start + 4 * 60 * 60 * 1000;
+      const rescheduleRes = await request(app)
+        .patch(`/api/session/${sessionId}/reschedule`)
+        .set('Authorization', 'Bearer tok')
+        .send({ scheduledAt: newStart, duration: 120 });
+
+      expect(rescheduleRes.status).toBe(200);
+      expect(rescheduleRes.body.data).toMatchObject({
+        sessionId,
+        scheduledAt: newStart,
+        duration: 120,
+        endTime: newStart + 120 * 60 * 1000,
+        location: 'Main Library 2F',
+        notes: 'Bring recursion notes',
+      });
+    });
+
+    it('stores notes for Online sessions while clearing location, and converts whitespace-only fields to null', async () => {
+      const start = Date.now() + 24 * 60 * 60 * 1000;
+      verifyToken.mockResolvedValue({ sub: 'clerk-learner-1' });
+
+      const onlineRes = await request(app)
+        .post('/api/session/book')
+        .set('Authorization', 'Bearer tok')
+        .send({
+          matchId: 'match-online-1',
+          teacherUid: 'clerk-tutor-1',
+          skill: 'BFS',
+          scheduledAt: start,
+          duration: 30,
+          mode: 'Online',
+          location: 'Ignored Building',
+          notes: 'Focus on shortest path',
+        });
+
+      expect(onlineRes.status).toBe(201);
+      expect(onlineRes.body.data).toMatchObject({
+        duration: 30,
+        mode: 'Online',
+        location: '',
+        notes: 'Focus on shortest path',
+      });
+      expect(mockState.sessions[0].location).toBeNull();
+      expect(mockState.sessions[0].notes).toBe('Focus on shortest path');
+
+      const blankRes = await request(app)
+        .post('/api/session/book')
+        .set('Authorization', 'Bearer tok')
+        .send({
+          matchId: 'match-blank-1',
+          teacherUid: 'clerk-tutor-1',
+          skill: 'DFS',
+          scheduledAt: start + 2 * 60 * 60 * 1000,
+          mode: 'In-Person',
+          location: '   ',
+          notes: '   ',
+        });
+
+      expect(blankRes.status).toBe(201);
+      expect(blankRes.body.data).toMatchObject({
+        duration: 60,
+        location: '',
+        notes: '',
+      });
+      expect(mockState.sessions[1].location).toBeNull();
+      expect(mockState.sessions[1].notes).toBeNull();
+    });
+
+    it('rejects non-string, overlong notes/location, and duration 0 with 400', async () => {
+      const start = Date.now() + 24 * 60 * 60 * 1000;
+      verifyToken.mockResolvedValue({ sub: 'clerk-learner-1' });
+
+      const badDuration = await request(app)
+        .post('/api/session/book')
+        .set('Authorization', 'Bearer tok')
+        .send({
+          matchId: 'match-invalid-1',
+          teacherUid: 'clerk-tutor-1',
+          skill: 'Sorting',
+          scheduledAt: start,
+          duration: 0,
+          mode: 'Online',
+        });
+      expect(badDuration.status).toBe(400);
+
+      const nonStringNotes = await request(app)
+        .post('/api/session/book')
+        .set('Authorization', 'Bearer tok')
+        .send({
+          matchId: 'match-invalid-2',
+          teacherUid: 'clerk-tutor-1',
+          skill: 'Sorting',
+          scheduledAt: start,
+          mode: 'Online',
+          notes: 12345,
+        });
+      expect(nonStringNotes.status).toBe(400);
+
+      const longNotes = await request(app)
+        .post('/api/session/book')
+        .set('Authorization', 'Bearer tok')
+        .send({
+          matchId: 'match-invalid-3',
+          teacherUid: 'clerk-tutor-1',
+          skill: 'Sorting',
+          scheduledAt: start,
+          mode: 'Online',
+          notes: 'a'.repeat(1001),
+        });
+      expect(longNotes.status).toBe(400);
+
+      const nonStringLocation = await request(app)
+        .post('/api/session/book')
+        .set('Authorization', 'Bearer tok')
+        .send({
+          matchId: 'match-invalid-4',
+          teacherUid: 'clerk-tutor-1',
+          skill: 'Sorting',
+          scheduledAt: start,
+          mode: 'In-Person',
+          location: { room: '204' },
+        });
+      expect(nonStringLocation.status).toBe(400);
+
+      const longLocation = await request(app)
+        .post('/api/session/book')
+        .set('Authorization', 'Bearer tok')
+        .send({
+          matchId: 'match-invalid-5',
+          teacherUid: 'clerk-tutor-1',
+          skill: 'Sorting',
+          scheduledAt: start,
+          mode: 'In-Person',
+          location: 'b'.repeat(201),
+        });
+      expect(longLocation.status).toBe(400);
+    });
+  });
 });
