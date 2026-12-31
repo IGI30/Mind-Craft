@@ -485,4 +485,76 @@ describe('NotificationSubtypes & Inbox Hydration', () => {
     expect(notifRef.current.notifications.map((n) => n.id)).toContain('msg-thread-rest-m-rest-1');
     expect(notifRef.current.notifications.map((n) => n.id)).toContain('msg-m-nomatch-1');
   });
+
+  it('preserves read state and socket notification copy when REST hydration returns same message without lastMessageId', async () => {
+    const notifRef = { current: null };
+    const Probe = () => {
+      const value = useNotifications();
+      useEffect(() => {
+        notifRef.current = value;
+      }, [value]);
+      return null;
+    };
+
+    const ts = 1700000010000;
+    render(
+      <MemoryRouter initialEntries={['/notifications']}>
+        <NotificationProvider>
+          <Probe />
+        </NotificationProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(mockSocketHandlers['chat:message']).toBeDefined();
+    });
+
+    act(() => {
+      mockSocketHandlers['chat:message']({
+        threadId: 'thread-preserve',
+        messageId: 'm-preserve-1',
+        senderUid: 'clerk-user-2',
+        senderName: 'Bob',
+        text: 'Original socket text',
+        createdAt: new Date(ts).toISOString(),
+      });
+    });
+
+    expect(notifRef.current.notifications).toHaveLength(1);
+    const originalTitle = notifRef.current.notifications[0].title;
+    const originalMessage = notifRef.current.notifications[0].message;
+
+    act(() => {
+      notifRef.current.markNotificationRead('msg-thread-preserve-m-preserve-1');
+    });
+    expect(notifRef.current.notifications[0].read).toBe(true);
+
+    // REST hydration returns ISO string timestamp, unread: true, and no lastMessageId
+    chatService.getThreads.mockResolvedValue({
+      data: [
+        {
+          matchId: 'thread-preserve',
+          partner: { uid: 'clerk-user-2', name: 'Bob' },
+          lastMessage: 'Original socket text',
+          lastMessageTime: new Date(ts).toISOString(),
+          lastMessageSender: 'clerk-user-2',
+          unread: true,
+        },
+      ],
+    });
+
+    await act(async () => {
+      await notifRef.current.fetchInitialData();
+    });
+
+    expect(notifRef.current.notifications).toHaveLength(1);
+    expect(notifRef.current.notifications[0]).toMatchObject({
+      id: 'msg-thread-preserve-m-preserve-1',
+      messageId: 'm-preserve-1',
+      title: originalTitle,
+      message: originalMessage,
+      read: true,
+      timestamp: ts,
+    });
+  });
 });

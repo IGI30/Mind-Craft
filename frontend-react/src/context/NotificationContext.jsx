@@ -51,8 +51,8 @@ const toTimestamp = (rawTimestamp) => {
 
 const buildMessageNotificationId = ({ matchId, messageId, timestamp }) => {
   if (matchId && messageId) return `msg-${matchId}-${messageId}`;
-  if (matchId) return `msg-${matchId}-${timestamp || Date.now()}`;
-  return `msg-${messageId || timestamp || Date.now()}`;
+  if (matchId) return `msg-${matchId}-${toTimestamp(timestamp)}`;
+  return `msg-${messageId || toTimestamp(timestamp)}`;
 };
 
 const upsertNotificationItem = (list, notif) => {
@@ -74,11 +74,15 @@ const upsertNotificationItem = (list, notif) => {
   if (existingIdx !== -1) {
     const updated = [...list];
     const existing = updated[existingIdx];
+    const preserveExistingCopy = Boolean(existing.messageId && !notif.messageId);
     updated[existingIdx] = {
       ...existing,
       ...notif,
       id: notif.messageId ? notif.id : existing.id,
       messageId: notif.messageId || existing.messageId,
+      title: preserveExistingCopy ? existing.title : notif.title,
+      message: preserveExistingCopy ? existing.message : notif.message,
+      read: Boolean(existing.read || notif.read),
     };
     return updated;
   }
@@ -230,7 +234,7 @@ export const NotificationProvider = ({ children }) => {
       data.forEach((t) => {
         if (t.unread && t.lastMessageSender !== currentUser.uid) {
           counts[t.matchId] = (counts[t.matchId] || 0) + 1;
-          const timestamp = t.lastMessageTime || Date.now();
+          const timestamp = toTimestamp(t.lastMessageTime);
           const messageId = t.lastMessageId;
           pushNotification({
             id: buildMessageNotificationId({ matchId: t.matchId, messageId, timestamp }),
@@ -281,7 +285,7 @@ export const NotificationProvider = ({ children }) => {
         data.forEach((t) => {
           if (t.unread && t.lastMessageSender !== currentUser.uid) {
             counts[t.matchId] = (counts[t.matchId] || 0) + 1;
-            const timestamp = t.lastMessageTime || Date.now();
+            const timestamp = toTimestamp(t.lastMessageTime);
             const messageId = t.lastMessageId;
             newNotifs.push({
               id: buildMessageNotificationId({ matchId: t.matchId, messageId, timestamp }),
