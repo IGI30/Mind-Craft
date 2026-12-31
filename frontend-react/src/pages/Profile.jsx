@@ -106,6 +106,7 @@ const EditProfileModal = ({ user, skillGraph, onClose, onSave, uploadingPhoto, o
   const [teachInput, setTeachInput] = useState('');
   const [learnInput, setLearnInput] = useState('');
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const fileInputRef = useRef(null);
 
   useEffect(() => {
@@ -115,6 +116,7 @@ const EditProfileModal = ({ user, skillGraph, onClose, onSave, uploadingPhoto, o
 
   const handleSave = async () => {
     setSaving(true);
+    setSaveError('');
     let finalTeaches = [...teaches];
     let finalLearns = [...learns];
     if (teachInput.trim() && !finalTeaches.includes(teachInput.trim())) {
@@ -132,6 +134,12 @@ const EditProfileModal = ({ user, skillGraph, onClose, onSave, uploadingPhoto, o
       onClose();
     } catch (err) {
       console.error('Save failed:', err);
+      setSaveError(
+        err?.response?.data?.error ||
+        err?.response?.data?.message ||
+        err?.message ||
+        'Failed to save profile changes. Please try again.'
+      );
     } finally {
       setSaving(false);
     }
@@ -323,6 +331,14 @@ const EditProfileModal = ({ user, skillGraph, onClose, onSave, uploadingPhoto, o
 
         {/* Sticky Footer */}
         <div className="shrink-0 p-6 pt-4 pb-7 sm:pb-6 border-t border-gray-100 dark:border-gray-800 bg-white dark:bg-[#1C1C2E]">
+          {saveError && (
+            <p
+              role="alert"
+              className="mb-3 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 rounded-xl px-3 py-2"
+            >
+              {saveError}
+            </p>
+          )}
           <button onClick={handleSave} disabled={saving} className="w-full py-3.5 rounded-2xl bg-[#DCFD8B] text-[#151f00] font-bold text-base flex items-center justify-center gap-2 shadow-[0_4px_0_#b3d266] active:translate-y-[2px] active:shadow-[0_2px_0_#b3d266] transition-all disabled:opacity-60">
             {saving ? <><Loader2 size={18} className="animate-spin" /> Saving...</> : <><Save size={18} /> Save Changes</>}
           </button>
@@ -422,22 +438,53 @@ const Profile = () => {
   const photoInputRef = useRef(null);
 
   // Photo upload handler
+  const hasOwn = (obj, key) => Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key));
+
   const handlePhotoUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingPhoto(true);
+    let compressed;
+    let captured = false;
+    let hadPriorPhotoOverride = false;
+    let priorPhotoOverride;
     try {
-      const compressed = await compressImage(file);
-      setLocalProfileOverrides(prev => ({
-        ...(prev || profileData),
-        user: { ...(prev?.user || profileData?.user), photoUrl: compressed },
-      }));
-      window.dispatchEvent(new CustomEvent('profile-updated', { detail: { photoUrl: compressed } }));
+      compressed = await compressImage(file);
+      setLocalProfileOverrides(prev => {
+        if (!captured) {
+          captured = true;
+          hadPriorPhotoOverride = hasOwn(prev?.user, 'photoUrl');
+          priorPhotoOverride = prev?.user?.photoUrl;
+        }
+        return {
+          ...prev,
+          user: { ...prev?.user, photoUrl: compressed },
+        };
+      });
       await userService.updateProfile(uid, { photoUrl: compressed });
       queryClient.invalidateQueries({ queryKey: queryKeys.fullProfile(uid) });
       queryClient.invalidateQueries({ queryKey: queryKeys.profile(uid) });
+      window.dispatchEvent(new CustomEvent('profile-updated', { detail: { photoUrl: compressed } }));
     } catch (err) {
       console.error('Photo upload error:', err);
+      if (compressed !== undefined) {
+        setLocalProfileOverrides(prev => {
+          if (!prev?.user || !Object.is(prev.user.photoUrl, compressed)) return prev;
+          const nextUser = { ...prev.user };
+          if (hadPriorPhotoOverride) {
+            nextUser.photoUrl = priorPhotoOverride;
+          } else {
+            delete nextUser.photoUrl;
+          }
+          const next = { ...prev };
+          if (Object.keys(nextUser).length > 0) {
+            next.user = nextUser;
+          } else {
+            delete next.user;
+          }
+          return Object.keys(next).length > 0 ? next : null;
+        });
+      }
     } finally {
       setUploadingPhoto(false);
     }
@@ -451,30 +498,112 @@ const Profile = () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.fullProfile(uid) });
       queryClient.invalidateQueries({ queryKey: queryKeys.profile(uid) });
       setLocalProfileOverrides(prev => ({
-        ...(prev || profileData),
-        user: { ...(prev?.user || profileData?.user), photoUrl: '' },
+        ...prev,
+        user: { ...prev?.user, photoUrl: '' },
       }));
     } catch (err) {
       console.error('Remove photo error:', err);
+    } finally {
       setUploadingPhoto(false);
     }
   };
 
   // Edit profile save handler
   const handleEditSave = async (updates) => {
-    setLocalProfileOverrides(prev => ({
-      ...(prev || profileData),
-      user: { ...(prev?.user || profileData?.user), ...updates },
-      skillGraph: {
-        ...(prev?.skillGraph || profileData?.skillGraph),
-        teaches: updates.teaches || prev?.skillGraph?.teaches || profileData?.skillGraph?.teaches || [],
-        learns: updates.learns || prev?.skillGraph?.learns || profileData?.skillGraph?.learns || [],
-      },
-    }));
-    await userService.updateProfile(uid, updates);
-    queryClient.invalidateQueries({ queryKey: queryKeys.fullProfile(uid) });
-    queryClient.invalidateQueries({ queryKey: queryKeys.profile(uid) });
-    window.dispatchEvent(new CustomEvent('profile-updated', { detail: updates }));
+    const updateKeys = Object.keys(updates);
+    let captured = false;
+    const priorUserEntries = {};
+    const priorSkillGraphEntries = {};
+    let writtenTeaches;
+    let writtenLearns;
+
+    setLocalProfileOverrides(prev => {
+      const nextTeaches = updates.teaches || prev?.skillGraph?.teaches || profileData?.skillGraph?.teaches || [];
+      const nextLearns = updates.learns || prev?.skillGraph?.learns || profileData?.skillGraph?.learns || [];
+      if (!captured) {
+        captured = true;
+        for (const key of updateKeys) {
+          priorUserEntries[key] = hasOwn(prev?.user, key)
+            ? { exists: true, value: prev.user[key] }
+            : { exists: false };
+        }
+        priorSkillGraphEntries.teaches = hasOwn(prev?.skillGraph, 'teaches')
+          ? { exists: true, value: prev.skillGraph.teaches }
+          : { exists: false };
+        priorSkillGraphEntries.learns = hasOwn(prev?.skillGraph, 'learns')
+          ? { exists: true, value: prev.skillGraph.learns }
+          : { exists: false };
+        writtenTeaches = nextTeaches;
+        writtenLearns = nextLearns;
+      }
+      return {
+        ...prev,
+        user: { ...prev?.user, ...updates },
+        skillGraph: {
+          ...prev?.skillGraph,
+          teaches: nextTeaches,
+          learns: nextLearns,
+        },
+      };
+    });
+    try {
+      await userService.updateProfile(uid, updates);
+      queryClient.invalidateQueries({ queryKey: queryKeys.fullProfile(uid) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.profile(uid) });
+      window.dispatchEvent(new CustomEvent('profile-updated', { detail: updates }));
+    } catch (err) {
+      setLocalProfileOverrides(prev => {
+        if (!prev) return prev;
+        let changed = false;
+        const nextUser = prev.user ? { ...prev.user } : null;
+        if (nextUser) {
+          for (const key of updateKeys) {
+            if (Object.is(nextUser[key], updates[key])) {
+              changed = true;
+              const prior = priorUserEntries[key];
+              if (prior?.exists) {
+                nextUser[key] = prior.value;
+              } else {
+                delete nextUser[key];
+              }
+            }
+          }
+        }
+        const nextSkillGraph = prev.skillGraph ? { ...prev.skillGraph } : null;
+        if (nextSkillGraph) {
+          if (Object.is(nextSkillGraph.teaches, writtenTeaches)) {
+            changed = true;
+            if (priorSkillGraphEntries.teaches?.exists) {
+              nextSkillGraph.teaches = priorSkillGraphEntries.teaches.value;
+            } else {
+              delete nextSkillGraph.teaches;
+            }
+          }
+          if (Object.is(nextSkillGraph.learns, writtenLearns)) {
+            changed = true;
+            if (priorSkillGraphEntries.learns?.exists) {
+              nextSkillGraph.learns = priorSkillGraphEntries.learns.value;
+            } else {
+              delete nextSkillGraph.learns;
+            }
+          }
+        }
+        if (!changed) return prev;
+        const next = { ...prev };
+        if (nextUser && Object.keys(nextUser).length > 0) {
+          next.user = nextUser;
+        } else {
+          delete next.user;
+        }
+        if (nextSkillGraph && Object.keys(nextSkillGraph).length > 0) {
+          next.skillGraph = nextSkillGraph;
+        } else {
+          delete next.skillGraph;
+        }
+        return Object.keys(next).length > 0 ? next : null;
+      });
+      throw err;
+    }
   };
 
   const handleFollow = async () => {
